@@ -601,7 +601,7 @@
         the offline cache.
       ======================================================================
     */
-    const APP_VERSION = "C02.6";
+    const APP_VERSION = "C02.7";
     <!-- antigravity sync test -->
 
     const CUSTOMER_PLACEHOLDER_NAME = "<change customer name>";
@@ -1244,7 +1244,7 @@
               calendarSelectedEventId = null;
             }
           }
-          const evScrollMode = calendarSelectedEventId ? "intoView" : "start";
+          const evScrollMode = calendarSelectedEventId ? "intoView" : "preserve";
           tabGrid.className = "px-3.5 h-7 rounded-xl text-xs font-bold bg-white text-[#b80000] shadow-sm transition-all cursor-pointer flex items-center justify-center";
           updateHeaderCenterBadge();
           document.getElementById("viewGrid").classList.remove("hidden");
@@ -1273,16 +1273,17 @@
               calendarSelectedEventId = null;
             }
           }
+          const evScrollMode = calendarSelectedEventId ? "intoView" : "preserve";
           tabMonth.className = "w-[92px] h-12 rounded-xl font-bold bg-white text-[#b80000] shadow-sm transition-all cursor-pointer flex flex-col items-center justify-center whitespace-nowrap";
           updateHeaderCenterBadge();
           document.getElementById("viewCalendar").classList.remove("hidden");
           applyCalendarMainSnapMetrics();
           renderCalendarView();
-          renderCalendarEventFooter("start");
+          renderCalendarEventFooter(evScrollMode);
           scrollCalendarToDate(selectedDate, false);
           requestAnimationFrame(() => {
             applyCalendarMainSnapMetrics();
-            renderCalendarEventFooter("start");
+            renderCalendarEventFooter(evScrollMode);
             scrollCalendarToDate(selectedDate, false);
           });
         }
@@ -3898,7 +3899,7 @@
         }
         updateCalendarSelectedDay(todayKey);
         renderHeaderCalendarBadge(today.getFullYear(), today.getMonth());
-        renderCalendarEventFooter("start");
+        renderCalendarEventFooter("preserve");
         updateTimelineFooter({ skipScroll: true });
         scrollCalendarToDate(today, true);
       } else {
@@ -3920,7 +3921,7 @@
       }
       updateCalendarSelectedDay(dateKey);
       renderHeaderCalendarBadge(cellDate.getFullYear(), cellDate.getMonth());
-      renderCalendarEventFooter("start");
+      renderCalendarEventFooter("preserve");
       updateTimelineFooter({ skipScroll: true });
       scrollCalendarToDate(cellDate, true);
     }
@@ -3975,7 +3976,9 @@
       const track = document.getElementById("calendarEventsTrack");
       if (!track) return;
       const scrollMode = typeof mode === "string" ? mode : (mode ? "center" : "preserve");
-      const prevScrollLeft = track.scrollLeft || 0;
+      const rawPrevScroll = Math.max(0, calendarEventsPreservedScrollLeft || track.scrollLeft || 0);
+      const suppressSeq = ++calendarEventsSuppressSeq;
+      suppressCalendarEventsScrollRecord = true;
       track.innerHTML = "";
 
       const todayKey = formatDateInputValue(getTodayAnchor());
@@ -4011,7 +4014,16 @@
           ? `No events on ${formatShortMmDd(calendarSelectedDateKey)}`
           : "No events scheduled";
         track.innerHTML = `<div class="w-full text-center text-xs text-[#916f69] font-medium">${emptyText}</div>`;
+        if (typeof track.scrollLeft === "number") {
+          track.scrollLeft = 0;
+        }
         updateCalendarEventsScrollHints();
+        requestAnimationFrame(() => {
+          if (calendarEventsSuppressSeq === suppressSeq) {
+            suppressCalendarEventsScrollRecord = false;
+          }
+          updateCalendarEventsScrollHints();
+        });
         return;
       }
 
@@ -4068,41 +4080,46 @@
         }
       });
 
+      const clientW = track.clientWidth || 0;
+      const scrollW = track.scrollWidth || 0;
+      const maxScroll = clientW > 0 ? Math.max(0, scrollW - clientW) : rawPrevScroll;
+      const clampedPrevLeft = clientW > 0 ? Math.min(maxScroll, rawPrevScroll) : rawPrevScroll;
+
       if (scrollMode === "start" && typeof track.scrollLeft === "number") {
+        calendarEventsPreservedScrollLeft = 0;
         if (typeof track.scrollTo === "function") {
           track.scrollTo({ left: 0, behavior: "auto" });
         } else {
           track.scrollLeft = 0;
         }
       } else if (scrollMode === "center" && centerChipEl && typeof track.scrollLeft === "number") {
-        const clientW = track.clientWidth || 0;
         const offsetW = centerChipEl.offsetWidth || 0;
         const offsetL = centerChipEl.offsetLeft || 0;
         const targetLeft = Math.max(0, offsetL - Math.max(0, (clientW - offsetW) / 2));
+        calendarEventsPreservedScrollLeft = targetLeft;
         if (typeof track.scrollTo === "function") {
           track.scrollTo({ left: targetLeft, behavior: "auto" });
         } else {
           track.scrollLeft = targetLeft;
         }
       } else if (scrollMode === "intoView" && selectedChipEl && typeof track.scrollLeft === "number") {
-        track.scrollLeft = prevScrollLeft;
-        const clientW = track.clientWidth || 0;
+        track.scrollLeft = clampedPrevLeft;
         if (clientW > 0) {
           const haloPad = 6;
           const chipW = selectedChipEl.offsetWidth || 0;
           const chipL = selectedChipEl.offsetLeft || 0;
           const needLeft = Math.max(0, chipL - haloPad);
           const needRight = chipL + chipW + haloPad;
-          const viewLeft = prevScrollLeft;
+          const viewLeft = clampedPrevLeft;
           const viewRight = viewLeft + clientW;
           let targetLeft = null;
           if (chipW + haloPad * 2 >= clientW || needLeft < viewLeft) {
             targetLeft = needLeft;
           } else if (needRight > viewRight) {
-            const maxScroll = Math.max(0, (track.scrollWidth || needRight) - clientW);
             targetLeft = Math.min(maxScroll, needRight - clientW);
           }
           if (targetLeft !== null) {
+            calendarEventsPreservedScrollLeft = targetLeft;
             if (typeof track.scrollTo === "function") {
               track.scrollTo({ left: targetLeft, behavior: "smooth" });
             } else {
@@ -4111,13 +4128,21 @@
           }
         }
       } else if (typeof track.scrollLeft === "number") {
-        track.scrollLeft = prevScrollLeft;
+        track.scrollLeft = clampedPrevLeft;
       }
       updateCalendarEventsScrollHints();
-      requestAnimationFrame(updateCalendarEventsScrollHints);
+      requestAnimationFrame(() => {
+        if (calendarEventsSuppressSeq === suppressSeq) {
+          suppressCalendarEventsScrollRecord = false;
+        }
+        updateCalendarEventsScrollHints();
+      });
     }
 
     let calendarEventsHintRaf = null;
+    let calendarEventsPreservedScrollLeft = 0;
+    let suppressCalendarEventsScrollRecord = false;
+    let calendarEventsSuppressSeq = 0;
 
     function updateCalendarEventsScrollHints() {
       const track = document.getElementById("calendarEventsTrack");
@@ -4147,12 +4172,27 @@
       });
     }
 
+    function recordCalendarEventsUserScroll(track) {
+      if (suppressCalendarEventsScrollRecord || !track) return;
+      const clientW = track.clientWidth || 0;
+      const scrollW = track.scrollWidth || 0;
+      if (clientW > 0 && scrollW > clientW) {
+        calendarEventsPreservedScrollLeft = Math.max(0, Math.min(scrollW - clientW, track.scrollLeft || 0));
+      }
+    }
+
     function setupCalendarEventsHintListeners() {
       const track = document.getElementById("calendarEventsTrack");
       if (!track) return;
-      track.addEventListener("scroll", scheduleCalendarEventsScrollHints, { passive: true });
+      track.addEventListener("scroll", () => {
+        recordCalendarEventsUserScroll(track);
+        scheduleCalendarEventsScrollHints();
+      }, { passive: true });
       if ("onscrollend" in window) {
-        track.addEventListener("scrollend", updateCalendarEventsScrollHints, { passive: true });
+        track.addEventListener("scrollend", () => {
+          recordCalendarEventsUserScroll(track);
+          updateCalendarEventsScrollHints();
+        }, { passive: true });
       }
       window.addEventListener("resize", scheduleCalendarEventsScrollHints, { passive: true });
       if (typeof ResizeObserver === "function") {
@@ -4422,7 +4462,7 @@
           }
         }
         updateTimelineFooter({ skipScroll: true });
-        renderCalendarEventFooter("start");
+        renderCalendarEventFooter("preserve");
         renderGridView();
       } else {
         updateTimelineFooter({ skipScroll: true });
@@ -4547,11 +4587,11 @@
       updateTimelineFooter({ smooth: smoothScroll });
       if (currentView === "calendar") {
         renderCalendarView();
-        renderCalendarEventFooter("start");
+        renderCalendarEventFooter("preserve");
         scrollCalendarToDate(selectedDate, false);
       } else if (currentView === "grid") {
         renderGridView();
-        renderCalendarEventFooter("start");
+        renderCalendarEventFooter("preserve");
       } else if (currentView === "list") {
         renderListView();
       }
@@ -5026,7 +5066,7 @@
           updateCalendarSelectedStrip(null);
         }
       }
-      renderCalendarEventFooter("start");
+      renderCalendarEventFooter("preserve");
       updateTimelineFooter({ skipScroll: true });
     }
 
